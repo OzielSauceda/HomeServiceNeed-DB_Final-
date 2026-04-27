@@ -43,6 +43,9 @@ const tabs = {
     admin: [
         { group: 'admin' },
         { id: 'admin', label: 'Overview' },
+        { id: 'adminUsers', label: 'Users' },
+        { id: 'adminChecks', label: 'Background checks' },
+        { id: 'adminCategories', label: 'Categories' },
         { id: 'logout', label: 'Sign out' }
     ]
 };
@@ -138,11 +141,35 @@ const panels = {
     async browse() {
         const [cats, all] = await Promise.all([api('/api/categories'), api('/api/providers')]);
         state.allProviders = all;
+        state.allCategories = cats;
         state.catFilter = null;
         setPanel(`
             <h1 class="display">providers</h1>
             <p class="sub">// ${all.length} total</p>
-            <div class="chips" id="catChips">
+
+            <form class="form" onsubmit="searchProviders(event)" style="max-width:none">
+                <div class="btn-row" style="margin-top:0;align-items:flex-end">
+                    <div class="field" style="margin-bottom:0">
+                        <label>category</label>
+                        <select name="categoryId">
+                            <option value="">- any -</option>
+                            ${cats.map(c => `<option value="${c.category_id}">${c.category_name}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="field" style="margin-bottom:0">
+                        <label>zip</label>
+                        <input name="zip" pattern="\\d{5}" maxlength="5" placeholder="optional">
+                    </div>
+                    <div class="field" style="margin-bottom:0">
+                        <label>radius (mi)</label>
+                        <input type="number" name="radius" value="50" min="1" max="500">
+                    </div>
+                    <button class="btn accent" type="submit">Search</button>
+                    <button class="btn ghost" type="button" onclick="switchTab('browse')">Reset</button>
+                </div>
+            </form>
+
+            <div class="chips" id="catChips" style="margin-top:14px">
                 <span class="chip active" data-id="">All</span>
                 ${cats.map(c => `<span class="chip" data-id="${c.category_id}">${c.category_name}</span>`).join('')}
             </div>
@@ -198,8 +225,11 @@ const panels = {
             `);
             return;
         }
-        const data = await api('/api/dashboard/provider');
-        const cats = await api('/api/categories');
+        const [data, cats, checks] = await Promise.all([
+            api('/api/dashboard/provider'),
+            api('/api/categories'),
+            api('/api/provider/checks').catch(() => [])
+        ]);
         const p = data.profile || {};
         const myCatIds = (p.categories || []).map(c => c.category_id);
         setPanel(`
@@ -225,6 +255,33 @@ const panels = {
                         </label>`).join('')}
                 </div>
                 <div class="btn-row"><button class="btn accent" type="submit">Save categories</button></div>
+            </form>
+
+            <h2 class="section">background checks</h2>
+            <p class="sub">// verification status: <b>${p.verified_status || 'unverified'}</b></p>
+            ${checks.length === 0 ? '<p class="muted">no checks requested yet</p>' :
+                `<table class="grid">
+                    <thead><tr><th>#</th><th>type</th><th>status</th><th>requested</th><th>completed</th></tr></thead>
+                    <tbody>
+                        ${checks.map(c => `
+                            <tr>
+                                <td>${c.check_id}</td>
+                                <td>${c.check_type}</td>
+                                <td>${statusBadge(c.status)}</td>
+                                <td>${fmtDate(c.requested_at)}</td>
+                                <td>${c.completed_at ? fmtDate(c.completed_at) : '-'}</td>
+                            </tr>`).join('')}
+                    </tbody>
+                </table>`}
+            <form class="form" onsubmit="requestCheck(event)" style="margin-top:10px">
+                <div class="field">
+                    <label>request new check</label>
+                    <select name="check_type">
+                        <option value="identity">identity</option>
+                        <option value="background">background</option>
+                    </select>
+                </div>
+                <div class="btn-row"><button class="btn accent" type="submit">Request background check</button></div>
             </form>
         `);
     },
@@ -253,6 +310,15 @@ const panels = {
     },
     admin() {
         return loadAdmin();
+    },
+    adminUsers() {
+        return loadAdminUsers();
+    },
+    adminChecks() {
+        return loadAdminChecks();
+    },
+    adminCategories() {
+        return loadAdminCategories();
     },
     login() {
         setPanel(`
@@ -310,6 +376,30 @@ function fmtMoney(n) {
 
 function statusBadge(s) {
     return `<span class="badge ${s}">${s}</span>`;
+}
+
+async function searchProviders(ev) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const categoryId = fd.get('categoryId');
+    const zip = fd.get('zip') || '';
+    const radius = fd.get('radius') || 50;
+    if (!categoryId) {
+        // no category -> just filter the existing list down by zip prefix
+        state.allProviders = state.allProviders.filter(p => !zip || (p.home_zip || '').startsWith(zip.slice(0, 3)));
+        renderProviders();
+        return;
+    }
+    const list = await api(`/api/providers/search?categoryId=${categoryId}&zip=${encodeURIComponent(zip)}&radius=${radius}`);
+    state.allProviders = list.map(p => ({
+        ...p,
+        categories: [{ category_id: Number(categoryId), category_name: (state.allCategories.find(c => c.category_id == categoryId) || {}).category_name }]
+    }));
+    state.catFilter = null;
+    document.querySelectorAll('#catChips .chip').forEach(c => c.classList.remove('active'));
+    const allChip = document.querySelector('#catChips .chip[data-id=""]');
+    if (allChip) allChip.classList.add('active');
+    renderProviders();
 }
 
 function filterProviders(el) {
@@ -508,7 +598,132 @@ async function loadAdmin() {
             <div class="card"><h3>${stats.total_clients}</h3><div class="meta">clients</div></div>
             <div class="card"><h3>${stats.total_bookings}</h3><div class="meta">bookings</div></div>
         </div>
+        <div class="btn-row">
+            <button class="btn ghost" onclick="switchTab('adminUsers')">View users</button>
+            <button class="btn ghost" onclick="switchTab('adminChecks')">Manage checks</button>
+            <button class="btn ghost" onclick="switchTab('adminCategories')">Manage categories</button>
+        </div>
     `);
+}
+
+async function loadAdminUsers() {
+    const users = await api('/api/admin/users');
+    setPanel(`
+        <h1 class="display">users</h1>
+        <p class="sub">// ${users.length} accounts</p>
+        ${users.length === 0 ? '<p class="muted">none</p>' :
+            `<table class="grid">
+                <thead><tr><th>id</th><th>name</th><th>email</th><th>phone</th><th>role</th><th>joined</th></tr></thead>
+                <tbody>
+                    ${users.map(u => `
+                        <tr>
+                            <td>${u.user_id}</td>
+                            <td>${u.first_name} ${u.last_name}</td>
+                            <td>${u.email}</td>
+                            <td>${u.phone || '-'}</td>
+                            <td>${statusBadge(u.role_type)}</td>
+                            <td>${fmtDate(u.created_at)}</td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>`}
+    `);
+}
+
+async function loadAdminChecks() {
+    const checks = await api('/api/admin/checks');
+    setPanel(`
+        <h1 class="display">background checks</h1>
+        <p class="sub">// ${checks.length} records</p>
+        <div id="msg"></div>
+        ${checks.length === 0 ? '<p class="muted">none yet</p>' :
+            `<table class="grid">
+                <thead><tr><th>#</th><th>user</th><th>type</th><th>status</th><th>requested</th><th>completed</th><th>action</th></tr></thead>
+                <tbody>
+                    ${checks.map(c => `
+                        <tr>
+                            <td>${c.check_id}</td>
+                            <td>${c.first_name} ${c.last_name} <span class="muted">&middot; ${c.email}</span></td>
+                            <td>${c.check_type}</td>
+                            <td>${statusBadge(c.status)}</td>
+                            <td>${fmtDate(c.requested_at)}</td>
+                            <td>${c.completed_at ? fmtDate(c.completed_at) : '-'}</td>
+                            <td>
+                                <select id="cs-${c.check_id}">
+                                    ${['pending','approved','rejected'].map(s =>
+                                        `<option value="${s}" ${s===c.status?'selected':''}>${s}</option>`).join('')}
+                                </select>
+                                <button class="btn ghost" style="padding:3px 8px;font-size:11px"
+                                    onclick="updateCheck(${c.check_id})">Set</button>
+                            </td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>`}
+    `);
+}
+
+async function updateCheck(id) {
+    const status = document.getElementById('cs-' + id).value;
+    try {
+        await api(`/api/admin/checks/${id}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status })
+        });
+        await loadAdminChecks();
+    } catch (e) { showMsg(`<div class="error">${e.message}</div>`); }
+}
+
+async function loadAdminCategories() {
+    const cats = await api('/api/categories');
+    setPanel(`
+        <h1 class="display">categories</h1>
+        <p class="sub">// ${cats.length} types</p>
+        <div id="msg"></div>
+
+        <h2 class="section">add category</h2>
+        <form class="form" onsubmit="addCategory(event)">
+            <div class="field"><label>name</label><input name="name" required maxlength="60"></div>
+            <div class="btn-row"><button type="submit" class="btn accent">Add category</button></div>
+        </form>
+
+        <h2 class="section">existing</h2>
+        ${cats.length === 0 ? '<p class="muted">none</p>' :
+            `<table class="grid">
+                <thead><tr><th>id</th><th>name</th><th></th></tr></thead>
+                <tbody>
+                    ${cats.map(c => `
+                        <tr>
+                            <td>${c.category_id}</td>
+                            <td>${c.category_name}</td>
+                            <td>
+                                <button class="btn ghost" style="padding:3px 8px;font-size:11px"
+                                    onclick="deleteCategory(${c.category_id}, '${c.category_name.replace(/'/g, "\\'")}')">delete</button>
+                            </td>
+                        </tr>`).join('')}
+                </tbody>
+            </table>`}
+    `);
+}
+
+async function addCategory(ev) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    try {
+        await api('/api/admin/categories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: fd.get('name') })
+        });
+        await loadAdminCategories();
+    } catch (e) { showMsg(`<div class="error">${e.message}</div>`); }
+}
+
+async function deleteCategory(id, name) {
+    if (!confirm('delete category "' + name + '"?')) return;
+    try {
+        await api('/api/admin/categories/' + id, { method: 'DELETE' });
+        await loadAdminCategories();
+    } catch (e) { showMsg(`<div class="error">${e.message}</div>`); }
 }
 
 function showMsg(html) {
@@ -548,6 +763,20 @@ async function saveProfile(ev) {
     } catch (e) {
         showMsg(`<div class="error">${e.message}</div>`);
     }
+}
+
+async function requestCheck(ev) {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    try {
+        await api('/api/provider/checks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ check_type: fd.get('check_type') })
+        });
+        showMsg('<div class="ok">background check requested</div>');
+        await switchTab('profile');
+    } catch (e) { showMsg(`<div class="error">${e.message}</div>`); }
 }
 
 async function saveServices(ev) {

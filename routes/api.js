@@ -82,8 +82,15 @@ router.get('/providers', wrap(async (req, res) => {
 // keep this BEFORE the /:id route or it gets shadowed
 router.get('/providers/search', wrap(async (req, res) => {
     const { categoryId, zip, radius } = req.query;
-    if (!categoryId) return res.status(400).json({ error: 'categoryId required' });
-    res.json(await ProviderSearchRetrieval(Number(categoryId), zip || '', Number(radius) || 50));
+    const r = Number(radius) || 0;
+    if (categoryId) {
+        res.json(await ProviderSearchRetrieval(Number(categoryId), zip || '', r));
+    } else {
+        // no category - filter the full provider list by distance
+        const all = await AllProvidersRetrieval();
+        const { filterByDistance } = require('../functions/geo');
+        res.json(await filterByDistance(all, zip || '', r));
+    }
 }));
 
 router.get('/providers/:id', wrap(async (req, res) => {
